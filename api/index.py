@@ -283,9 +283,11 @@ def ensure_ffmpeg() -> str:
     return None
 
 
-def mix_image_and_audio(image_src: str, audio_src: str, output_path: str = None, headers: dict = None) -> str:
+def mix_image_and_audio(image_src: str, audio_src: str, output_path: str = None, headers: dict = None, duration: int = None, start_time: int = 0) -> str:
     """
     Combines a static image (photo) and an audio track into a standard H.264 MP4 video.
+    Only takes the duration of audio used on that post (defaults to 15s for photo posts,
+    capped at 60s max) rather than encoding the full 3-5 minute audio file.
     Supports either local file paths or remote HTTP URLs for image and audio.
     Automatically handles odd pixel dimensions (scale=trunc(iw/2)*2:trunc(ih/2)*2).
     Outputs a lightweight MP4 with faststart suitable for Telegram and iOS Shortcuts.
@@ -330,11 +332,23 @@ def mix_image_and_audio(image_src: str, audio_src: str, output_path: str = None,
         if not output_path:
             output_path = os.path.join(tempfile.gettempdir(), f"mixed_vid_{uuid.uuid4().hex[:6]}.mp4")
 
+        # Determine target duration for photo post with audio
+        # If duration is specified (>0), use it (capped at 60s to avoid 5-minute still videos).
+        # Otherwise default to 15s (standard photo post playback on TikTok and Instagram).
+        target_dur = 15
+        if duration and int(duration) > 0:
+            target_dur = min(int(duration), 60)
+
         cmd = [
             ffmpeg_bin, "-y",
             "-loop", "1",
             "-framerate", "2",
             "-i", local_img,
+        ]
+        if start_time and int(start_time) > 0:
+            cmd.extend(["-ss", str(int(start_time))])
+
+        cmd.extend([
             "-i", local_aud,
             "-c:v", "libx264",
             "-preset", "ultrafast",
@@ -343,13 +357,15 @@ def mix_image_and_audio(image_src: str, audio_src: str, output_path: str = None,
             "-b:a", "128k",
             "-pix_fmt", "yuv420p",
             "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+            "-t", str(target_dur),
             "-shortest",
             "-movflags", "+faststart",
             output_path
-        ]
+        ])
+        logger.info(f"Mixing photo & audio with duration limit: {target_dur}s (start: {start_time}s)")
         res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=40)
         if res.returncode == 0 and os.path.exists(output_path) and os.path.getsize(output_path) > 0:
-            logger.info(f"Successfully mixed image and audio into MP4 ({os.path.getsize(output_path)} bytes): {output_path}")
+            logger.info(f"Successfully mixed image and audio into MP4 ({os.path.getsize(output_path)} bytes, duration {target_dur}s): {output_path}")
             return output_path
         else:
             logger.warning(f"FFmpeg mixing failed (code {res.returncode}): {res.stderr.decode('utf-8', errors='ignore')[-300:]}")
@@ -820,10 +836,9 @@ def process_url_and_reply(chat_id: int, url: str, platform: dict, status_msg_id:
                 media_type = "image_with_audio"
                 title = tk_title or "TikTok Photo"
                 thumbnail_url = tk_cov or tk_img
-                if tk_dur:
-                    duration = int(tk_dur)
+                duration = int(tk_dur) if (tk_dur and int(tk_dur) > 0) else 15
                 direct_url = None
-                logger.info(f"TikTok photo with music detected: {image_to_mix[:60]} + {audio_to_mix[:60]}")
+                logger.info(f"TikTok photo with music detected: {image_to_mix[:60]} + {audio_to_mix[:60]} (duration: {duration}s)")
             elif tk_img:
                 direct_url = tk_img
                 media_type = "image"
@@ -988,7 +1003,7 @@ def process_url_and_reply(chat_id: int, url: str, platform: dict, status_msg_id:
                 status_msg_id,
                 f"🎛️ **Detected photo with sound! Mixing photo & audio track...**"
             )
-            mixed_mp4 = mix_image_and_audio(image_to_mix, audio_to_mix, headers=stream_headers)
+            mixed_mp4 = mix_image_and_audio(image_to_mix, audio_to_mix, headers=stream_headers, duration=duration)
             if mixed_mp4 and os.path.exists(mixed_mp4):
                 tmp_file = mixed_mp4
                 media_type = "video"
@@ -1298,16 +1313,18 @@ class handler(BaseHTTPRequestHandler):
             media_type = "video"
             image_to_mix = None
             audio_to_mix = None
+            duration = None
             stream_headers = {
                 "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
             }
 
             if platform.get("name") == "TikTok":
-                tk_play, tk_hd, _, _, _, tk_img, tk_music = extract_tiktok_direct(target_url)
+                tk_play, tk_hd, _, tk_dur, _, tk_img, tk_music = extract_tiktok_direct(target_url)
                 if tk_img and (tk_music or tk_play):
                     image_to_mix = tk_img
                     audio_to_mix = tk_music or tk_play
                     media_type = "image_with_audio"
+                    duration = int(tk_dur) if (tk_dur and int(tk_dur) > 0) else 15
                     direct_url = None
                 elif tk_img:
                     direct_url = tk_img
@@ -1423,7 +1440,7 @@ class handler(BaseHTTPRequestHandler):
 
             # If image with audio: Mix photo and audio track into an MP4 and stream directly to iOS!
             if (media_type == "image_with_audio" or (image_to_mix and audio_to_mix)) and not direct_url:
-                mixed_file = mix_image_and_audio(image_to_mix, audio_to_mix, headers=stream_headers)
+                mixed_file = mix_image_and_audio(image_to_mix, audio_to_mix, headers=stream_headers, duration=duration)
                 if mixed_file and os.path.exists(mixed_file):
                     with open(mixed_file, "rb") as vf:
                         v_data = vf.read()
