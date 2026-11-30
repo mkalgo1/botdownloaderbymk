@@ -332,12 +332,15 @@ def mix_image_and_audio(image_src: str, audio_src: str, output_path: str = None,
 
         cmd = [
             ffmpeg_bin, "-y",
-            "-loop", "1", "-i", local_img,
+            "-loop", "1",
+            "-framerate", "2",
+            "-i", local_img,
             "-i", local_aud,
             "-c:v", "libx264",
+            "-preset", "ultrafast",
             "-tune", "stillimage",
             "-c:a", "aac",
-            "-b:a", "192k",
+            "-b:a", "128k",
             "-pix_fmt", "yuv420p",
             "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
             "-shortest",
@@ -366,7 +369,7 @@ def mix_image_and_audio(image_src: str, audio_src: str, output_path: str = None,
 def extract_instagram_direct(url: str):
     """
     Extracts Instagram video (including pre-rendered photo with music) or high-res photo.
-    Uses vxinstagram gateway and Open Graph metadata fallback.
+    Uses toinstagram gateway, vxinstagram, and Open Graph metadata fallback.
     Returns: (media_url, media_type, title, thumbnail_url, audio_url)
     """
     try:
@@ -375,43 +378,76 @@ def extract_instagram_direct(url: str):
             return None, None, None, None, None
         shortcode = m.group(1)
 
-        # 1. Query vxinstagram with TelegramBot user-agent
-        vx_url = f"https://www.vxinstagram.com/reel/{shortcode}/"
         headers = {
             "User-Agent": "TelegramBot (like TwitterBot)",
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
         }
-        r = requests.get(vx_url, headers=headers, timeout=8)
-        if r.status_code == 200 and r.text:
-            html = r.text
-            v_matches = re.findall(r'<meta property="og:video" content="([^"]+)"', html)
-            if not v_matches:
-                v_matches = re.findall(r'<meta property="twitter:player:stream" content="([^"]+)"', html)
 
-            img_matches = re.findall(r'<meta property="og:image" content="([^"]+)"', html)
-            title_m = re.search(r'<meta property="og:title" content="([^"]+)"', html)
-            title = title_m.group(1) if title_m else "Instagram Media"
+        # 1. Query toinstagram with TelegramBot user-agent (try both reel and p)
+        prefixes = ["reel", "p"] if "/reel" in url.lower() else ["p", "reel"]
+        for prefix in prefixes:
+            to_url = f"https://www.toinstagram.com/{prefix}/{shortcode}"
+            try:
+                r = requests.get(to_url, headers=headers, timeout=8)
+                if r.status_code == 200 and r.text:
+                    html = r.text
+                    v_matches = re.findall(r'<meta property="og:video" content="([^"]+)"', html)
+                    if not v_matches:
+                        v_matches = re.findall(r'<meta property="twitter:player:stream" content="([^"]+)"', html)
 
-            if v_matches:
-                vid_url = v_matches[0]
-                thumb = img_matches[0] if img_matches else None
-                return vid_url, "video", title, thumb, None
-            elif img_matches:
-                img_url = img_matches[0]
-                return img_url, "image", title, img_url, None
+                    img_matches = re.findall(r'<meta property="og:image" content="([^"]+)"', html)
+                    title_m = re.search(r'<meta property="og:title" content="([^"]+)"', html)
+                    title = title_m.group(1) if title_m else "Instagram Media"
 
-        # 2. Direct Instagram page check
-        r_ig = requests.get(f"https://www.instagram.com/p/{shortcode}/", headers={
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-        }, timeout=8)
-        if r_ig.status_code == 200:
-            og_v = re.findall(r'<meta property="og:video" content="([^"]+)"', r_ig.text)
-            og_i = re.findall(r'<meta property="og:image" content="([^"]+)"', r_ig.text)
-            if og_v:
-                return og_v[0].replace("&amp;", "&"), "video", "Instagram Video", og_i[0] if og_i else None, None
-            if og_i:
-                return og_i[0].replace("&amp;", "&"), "image", "Instagram Photo", og_i[0], None
+                    if v_matches:
+                        vid_url = v_matches[0].replace("&amp;", "&")
+                        thumb = img_matches[0].replace("&amp;", "&") if img_matches else None
+                        return vid_url, "video", title, thumb, None
+                    elif img_matches and prefix == "p":
+                        img_url = img_matches[0].replace("&amp;", "&")
+                        return img_url, "image", title, img_url, None
+            except Exception as e:
+                logger.warning(f"toinstagram {prefix} notice: {e}")
+
+        # 2. Query vxinstagram with TelegramBot user-agent fallback
+        try:
+            vx_url = f"https://www.vxinstagram.com/reel/{shortcode}/"
+            r = requests.get(vx_url, headers=headers, timeout=6)
+            if r.status_code == 200 and r.text:
+                html = r.text
+                v_matches = re.findall(r'<meta property="og:video" content="([^"]+)"', html)
+                if not v_matches:
+                    v_matches = re.findall(r'<meta property="twitter:player:stream" content="([^"]+)"', html)
+
+                img_matches = re.findall(r'<meta property="og:image" content="([^"]+)"', html)
+                title_m = re.search(r'<meta property="og:title" content="([^"]+)"', html)
+                title = title_m.group(1) if title_m else "Instagram Media"
+
+                if v_matches:
+                    vid_url = v_matches[0].replace("&amp;", "&")
+                    thumb = img_matches[0].replace("&amp;", "&") if img_matches else None
+                    return vid_url, "video", title, thumb, None
+                elif img_matches:
+                    img_url = img_matches[0].replace("&amp;", "&")
+                    return img_url, "image", title, img_url, None
+        except Exception:
+            pass
+
+        # 3. Direct Instagram page check
+        try:
+            r_ig = requests.get(f"https://www.instagram.com/p/{shortcode}/", headers={
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            }, timeout=8)
+            if r_ig.status_code == 200:
+                og_v = re.findall(r'<meta property="og:video" content="([^"]+)"', r_ig.text)
+                og_i = re.findall(r'<meta property="og:image" content="([^"]+)"', r_ig.text)
+                if og_v:
+                    return og_v[0].replace("&amp;", "&"), "video", "Instagram Video", og_i[0] if og_i else None, None
+                if og_i:
+                    return og_i[0].replace("&amp;", "&"), "image", "Instagram Photo", og_i[0], None
+        except Exception:
+            pass
 
     except Exception as e:
         logger.warning(f"extract_instagram_direct failed: {e}")
@@ -778,7 +814,22 @@ def process_url_and_reply(chat_id: int, url: str, platform: dict, status_msg_id:
         # 1. Specialized fast extractors for TikTok, Instagram, Snapchat & Pinterest
         if platform.get("name") == "TikTok":
             tk_play, tk_hd, tk_title, tk_dur, tk_cov, tk_img, tk_music = extract_tiktok_direct(url)
-            if tk_play:
+            if tk_img and (tk_music or tk_play):
+                image_to_mix = tk_img
+                audio_to_mix = tk_music or tk_play
+                media_type = "image_with_audio"
+                title = tk_title or "TikTok Photo"
+                thumbnail_url = tk_cov or tk_img
+                if tk_dur:
+                    duration = int(tk_dur)
+                direct_url = None
+                logger.info(f"TikTok photo with music detected: {image_to_mix[:60]} + {audio_to_mix[:60]}")
+            elif tk_img:
+                direct_url = tk_img
+                media_type = "image"
+                title = tk_title or "TikTok Photo"
+                thumbnail_url = tk_img
+            elif tk_play:
                 direct_url = tk_hd or tk_play
                 if tk_title:
                     title = tk_title
@@ -787,18 +838,6 @@ def process_url_and_reply(chat_id: int, url: str, platform: dict, status_msg_id:
                 thumbnail_url = tk_cov
                 media_type = "video"
                 logger.info(f"TikWM extraction succeeded for TikTok: {direct_url[:80]}")
-            elif tk_img and tk_music:
-                image_to_mix = tk_img
-                audio_to_mix = tk_music
-                media_type = "image_with_audio"
-                title = tk_title or "TikTok Photo"
-                thumbnail_url = tk_cov or tk_img
-                logger.info(f"TikTok photo with music detected: {image_to_mix[:60]} + {audio_to_mix[:60]}")
-            elif tk_img:
-                direct_url = tk_img
-                media_type = "image"
-                title = tk_title or "TikTok Photo"
-                thumbnail_url = tk_img
         elif platform.get("name") == "Instagram":
             ig_u, ig_mtype, ig_title, ig_thumb, ig_audio = extract_instagram_direct(url)
             if ig_u:
@@ -1265,17 +1304,18 @@ class handler(BaseHTTPRequestHandler):
 
             if platform.get("name") == "TikTok":
                 tk_play, tk_hd, _, _, _, tk_img, tk_music = extract_tiktok_direct(target_url)
-                if q_height and q_height >= 1080 and tk_hd:
-                    direct_url = tk_hd
-                elif tk_play:
-                    direct_url = tk_play
-                elif tk_img and tk_music:
+                if tk_img and (tk_music or tk_play):
                     image_to_mix = tk_img
-                    audio_to_mix = tk_music
+                    audio_to_mix = tk_music or tk_play
                     media_type = "image_with_audio"
+                    direct_url = None
                 elif tk_img:
                     direct_url = tk_img
                     media_type = "image"
+                elif q_height and q_height >= 1080 and tk_hd:
+                    direct_url = tk_hd
+                elif tk_play:
+                    direct_url = tk_play
             elif platform.get("name") == "Instagram":
                 ig_u, ig_mtype, _, _, ig_audio = extract_instagram_direct(target_url)
                 if ig_u:
