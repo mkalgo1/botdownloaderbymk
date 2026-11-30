@@ -413,14 +413,23 @@ def extract_instagram_direct(url: str):
 
                     img_matches = re.findall(r'<meta property="og:image" content="([^"]+)"', html)
                     title_m = re.search(r'<meta property="og:title" content="([^"]+)"', html)
-                    title = title_m.group(1) if title_m else "Instagram Media"
+                    if not title_m:
+                        title_m = re.search(r'<meta name="twitter:title" content="([^"]+)"', html)
+                    desc_m = re.search(r'<meta property="og:description" content="([^"]+)"', html)
+                    title = desc_m.group(1).strip() if desc_m else (title_m.group(1).strip() if title_m else "Instagram Media")
 
                     if v_matches:
                         vid_url = v_matches[0].replace("&amp;", "&")
+                        if vid_url.startswith("/"):
+                            vid_url = urllib.parse.urljoin(to_url, vid_url)
                         thumb = img_matches[0].replace("&amp;", "&") if img_matches else None
+                        if thumb and thumb.startswith("/"):
+                            thumb = urllib.parse.urljoin(to_url, thumb)
                         return vid_url, "video", title, thumb, None
-                    elif img_matches and prefix == "p":
+                    elif img_matches:
                         img_url = img_matches[0].replace("&amp;", "&")
+                        if img_url.startswith("/"):
+                            img_url = urllib.parse.urljoin(to_url, img_url)
                         return img_url, "image", title, img_url, None
             except Exception as e:
                 logger.warning(f"toinstagram {prefix} notice: {e}")
@@ -441,10 +450,16 @@ def extract_instagram_direct(url: str):
 
                 if v_matches:
                     vid_url = v_matches[0].replace("&amp;", "&")
+                    if vid_url.startswith("/"):
+                        vid_url = urllib.parse.urljoin(vx_url, vid_url)
                     thumb = img_matches[0].replace("&amp;", "&") if img_matches else None
+                    if thumb and thumb.startswith("/"):
+                        thumb = urllib.parse.urljoin(vx_url, thumb)
                     return vid_url, "video", title, thumb, None
                 elif img_matches:
                     img_url = img_matches[0].replace("&amp;", "&")
+                    if img_url.startswith("/"):
+                        img_url = urllib.parse.urljoin(vx_url, img_url)
                     return img_url, "image", title, img_url, None
         except Exception:
             pass
